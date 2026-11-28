@@ -6,6 +6,9 @@ import android.net.Uri
 /** The largest file read as a config: a subscription with thousands of nodes is a few MB. */
 const val MAX_IMPORT_FILE_BYTES = 8 * 1024 * 1024
 
+/** Network subscriptions may be larger than a picked file; keep the historical 16 MB ceiling. */
+const val MAX_SUBSCRIPTION_HTTP_BYTES = 16 * 1024 * 1024
+
 /**
  * The text of a file the user picked or another app handed over (a `content://`
  * or `file://` address), or null when it cannot be read or is not text.

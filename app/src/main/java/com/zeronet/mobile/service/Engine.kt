@@ -39,6 +39,7 @@ import com.zeronet.mobile.model.WarpLinks
 import com.zeronet.mobile.model.WarpOrder
 import com.zeronet.mobile.model.WarpPhase
 import com.zeronet.mobile.model.WarpState
+import com.zeronet.mobile.ui.util.MAX_SUBSCRIPTION_HTTP_BYTES
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,6 +82,80 @@ interface TunnelHost {
     fun finish()
 }
 
+/** First passive retry after a blocked connect fails. */
+private const val KILL_SWITCH_RETRY_BASE_MS = 5_000L
+/** Passive retries never wait longer than the fixed wait this replaced. */
+private const val KILL_SWITCH_RETRY_MAX_MS = 30_000L
+
+/**
+ * Milliseconds to wait after the [attempt]-th consecutive blocked failure
+ * (1-based). The wait doubles from [KILL_SWITCH_RETRY_BASE_MS] up to
+ * [KILL_SWITCH_RETRY_MAX_MS], with a ±10% offset derived from the attempt so
+ * there is no fixed tick and no clock or random state to test around.
+ *
+ * The offset repeats every five attempts; it only breaks the exact doubling,
+ * it never changes the cap. A network change bypasses this wait entirely:
+ * [Engine.onNetworkChanged] wakes the retry loop at once.
+ */
+internal fun killSwitchRetryDelayMs(attempt: Int): Long {
+    val n = attempt.coerceAtLeast(1)
+    val base = minOf(KILL_SWITCH_RETRY_BASE_MS shl minOf(n - 1, 3), KILL_SWITCH_RETRY_MAX_MS)
+    val jitterPercent = (((n % 5) * 7) % 5 - 2) * 5
+    return (base + base * jitterPercent / 100).coerceAtMost(KILL_SWITCH_RETRY_MAX_MS)
+}
+
+/**
+ * The monitor's sleep between ticks. With the screen off and no traffic the
+ * checks stretch out: 1 s at first, then 5 s, 15 s and finally 60 s per quiet
+ * tick. Bytes, a forced health check, a settings reload or a network change
+ * drop it straight back to 1 s.
+ *
+ * No clock and no Android state live here: the monitor feeds in what it saw,
+ * so a JVM test can walk the whole curve. Both entry points are synchronized
+ * because the settings and network callbacks run on other threads.
+ */
+internal class IdleNap {
+    /** Quiet ticks in a row; the schedule stops changing after the third. */
+    private var quietTicks = 0
+    /** True until the next tick: something asked for a fast check. */
+    private var primed = true
+
+    /**
+     * The sleep before the next tick, in ms, after this tick's observations.
+     * [bytes] is the byte delta since the last tick; any byte is activity even
+     * when the resulting rate rounds to zero.
+     */
+    @Synchronized
+    fun nextMs(interactive: Boolean, bytes: Long = 0L): Long {
+        if (primed || interactive || bytes > 0L) {
+            primed = false
+            quietTicks = 0
+            return FAST_MS
+        }
+        val wait = when (quietTicks) {
+            0 -> FIRST_QUIET_MS
+            1 -> SECOND_QUIET_MS
+            else -> DEEP_QUIET_MS
+        }
+        quietTicks = minOf(quietTicks + 1, 2)
+        return wait
+    }
+
+    /** Drop back to [FAST_MS] on the next tick, even with the screen still off. */
+    @Synchronized
+    fun reset() {
+        primed = true
+        quietTicks = 0
+    }
+
+    companion object {
+        const val FAST_MS = 1_000L
+        const val FIRST_QUIET_MS = 5_000L
+        const val SECOND_QUIET_MS = 15_000L
+        const val DEEP_QUIET_MS = 60_000L
+    }
+}
+
 /**
  * The connection engine: one per :vpn process.
  *
@@ -108,8 +184,6 @@ object Engine {
     const val REASON_CHOSEN_DOWN = "chosen_down"
     /** [ConnState.Reconnecting] reason: nothing works yet; the kill switch blocks traffic while the engine retries. */
     const val REASON_BLOCKED = "blocked"
-    /** With the kill switch on, a failed connect is retried this often (or on a network change). */
-    private const val KILL_SWITCH_RETRY_MS = 30_000L
 
     // ------------------------------------------------------------ profiles
     //
@@ -187,8 +261,6 @@ object Engine {
     }
     private const val HEALTH_INTERVAL_MS = 45_000L
 
-    /** The monitor's sleep with the screen off and no traffic. */
-    private const val IDLE_NAP_MS = 5_000L
     /** When every server fails a health check, test again this much later before believing it. */
     private const val HEALTH_RETEST_MS = 3_000L
     /** Failed health checks in a row before a chosen config is reported as not answering. */
@@ -268,6 +340,10 @@ object Engine {
     /** Health checks in a row in which the chosen config failed; see [CHOSEN_DOWN_AFTER]. */
     private var chosenFailures = 0
     private val healthNow = Channel<Unit>(Channel.CONFLATED)
+    /** Wakes the monitor on a settings reload without turning that into a health probe. */
+    private val napNow = Channel<Unit>(Channel.CONFLATED)
+    /** The idle sleep curve; callbacks reset it from their own threads. */
+    private val idleNap = IdleNap()
     /** Wakes the kill-switch retry loop early (a network change). */
     private val retryNow = Channel<Unit>(Channel.CONFLATED)
     /** Last byte through the tunnel; the periodic background search waits for a quiet moment. */
@@ -415,13 +491,18 @@ object Engine {
      * and its notification behind; the UI shows the failure.
      */
     private suspend fun afterConnectAttempt() {
+        var failures = 0
         while (!running && blocker != null && currentCoroutineContext().isActive) {
             val failed = state.value as? ConnState.Failed ?: break
             if (failed.reason !in RETRYABLE) break
+            failures++
+            val waitMs = killSwitchRetryDelayMs(failures)
             publish(ConnState.Reconnecting(REASON_BLOCKED))
-            EngineLog.i("kill switch: ${failed.reason} — traffic stays blocked; trying again in ${KILL_SWITCH_RETRY_MS / 1000} s")
-            retryNow.tryReceive()
-            withTimeoutOrNull(KILL_SWITCH_RETRY_MS) { retryNow.receive() }
+            EngineLog.i("kill switch: ${failed.reason} — traffic stays blocked; trying again in $waitMs ms")
+            // A wake-up that arrived during runConnection() is still pending here.
+            // Keep it: dropping it would make a network change wait out the
+            // whole backoff instead of retrying as soon as the route changed.
+            withTimeoutOrNull(waitMs) { retryNow.receive() }
             mutex.withLock { runConnection() }
         }
         if (!running && state.value is ConnState.Failed) {
@@ -494,6 +575,9 @@ object Engine {
         val id = NetworkIdentity.current(app)
         val moved = id != null && id != lastNetworkId
         if (id != null) lastNetworkId = id
+        // A route change is activity: stop stretching the monitor's nap even
+        // if the phone stays dark and no byte has moved yet.
+        idleNap.reset()
         // Joined a network the user trusts: ZeroNet is not needed here. Only
         // on a move, so connecting by hand on a trusted network still works.
         if (moved && settings.trusts(id) && state.value.isActive) {
@@ -522,6 +606,10 @@ object Engine {
     fun applySettings(next: Settings) {
         val previous = settings
         settings = next
+        // A settings reload ends the long idle nap. Wake the loop separately:
+        // a tap in settings is not a reason to run an immediate health probe.
+        idleNap.reset()
+        napNow.trySend(Unit)
         if (previous.logs != next.logs && nativeError == null) {
             runCatching { ZrayNative.setLogLevel(coreLogLevel(next)) }
             EngineLog.i("detailed core logs ${if (next.logs) "on" else "off"}")
@@ -1179,12 +1267,22 @@ object Engine {
         var tick = 0L
         var clock = 0L
         var nextHealthAt = HEALTH_INTERVAL_MS
-        var napMs = 1000L
+        // A new connection starts fast, whatever the last one left behind.
+        idleNap.reset()
+        var napMs = IdleNap.FAST_MS
         val power = app.getSystemService(PowerManager::class.java)
         while (currentCoroutineContext().isActive && running) {
-            // Sleep one second, or less when a network change asks for a health check now.
+            // A second while the phone is in use, longer only on quiet
+            // screen-off ticks. A health signal or a settings reload wakes it.
             val slept = SystemClock.elapsedRealtime()
-            val forced = withTimeoutOrNull(napMs) { healthNow.receive() } != null
+            val signal = withTimeoutOrNull(napMs) {
+                select<Boolean> {
+                    healthNow.onReceive { true }
+                    napNow.onReceive { false }
+                }
+            }
+            val forced = signal == true
+            if (signal != null) idleNap.reset()
             val seconds = ((SystemClock.elapsedRealtime() - slept + 500) / 1000).coerceAtLeast(1)
             clock += seconds * 1000
             tick++
@@ -1193,17 +1291,17 @@ object Engine {
             // screen off so a background download still feeds the slow/stall
             // decision. Only the notification is gated on the screen.
             val raw = ZrayNative.stats()
+            var bytes = 0L
             if (raw != null) {
                 val o = JSONObject(raw)
                 val up = o.optLong("up")
                 val down = o.optLong("down")
                 val sessions = o.optInt("sessions", 0)
-                val upRate = (up - lastUp).coerceAtLeast(0) / seconds
-                val downRate = (down - lastDown).coerceAtLeast(0) / seconds
-                // With the screen off and nothing moving there is nothing to
-                // watch for each second: wake every few seconds instead, and
-                // go back to every second the moment a byte moves.
-                napMs = if (!interactive && upRate + downRate == 0L) IDLE_NAP_MS else 1000L
+                val upBytes = (up - lastUp).coerceAtLeast(0)
+                val downBytes = (down - lastDown).coerceAtLeast(0)
+                bytes = upBytes + downBytes
+                val upRate = upBytes / seconds
+                val downRate = downBytes / seconds
                 lastUp = up; lastDown = down
                 if (downHistory.size == 60) downHistory.removeFirst()
                 if (upHistory.size == 60) upHistory.removeFirst()
@@ -1216,6 +1314,7 @@ object Engine {
                 maybeSwitchOnSpeed(downRate, upRate, sessions, downHistory)
                 if (settings.mode == ConnectionMode.Vpn) watchTunnelDevice(o.optBoolean("tun_lost"))
             }
+            napMs = idleNap.nextMs(interactive, bytes)
             if (forced || (settings.autoSwitch && clock >= nextHealthAt)) {
                 nextHealthAt = clock + HEALTH_INTERVAL_MS
                 healthCheck(NetworkIdentity.current(app) ?: network)
@@ -2076,6 +2175,8 @@ object Engine {
     fun refresh(next: Settings) {
         if (refreshJob?.isActive == true || connectJob?.isActive == true && !running) return
         settings = next
+        idleNap.reset()
+        napNow.trySend(Unit)
         refreshJob = scope.launch {
             refreshing.value = true
             try {
@@ -2227,7 +2328,7 @@ object Engine {
         conn.instanceFollowRedirects = true
         try {
             if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-            val bytes = conn.inputStream.use { it.readNBytesCompat(16 * 1024 * 1024) }
+            val bytes = conn.inputStream.use { it.readNBytesCompat(MAX_SUBSCRIPTION_HTTP_BYTES) }
             return String(bytes, Charsets.UTF_8)
         } finally {
             conn.disconnect()
@@ -2241,7 +2342,7 @@ object Engine {
             val n = read(buf)
             if (n < 0) break
             out.write(buf, 0, n)
-            if (out.size() > limit) error("subscription is larger than 16 MB")
+            if (out.size() > limit) error("subscription is larger than ${limit / (1024 * 1024)} MB")
         }
         return out.toByteArray()
     }

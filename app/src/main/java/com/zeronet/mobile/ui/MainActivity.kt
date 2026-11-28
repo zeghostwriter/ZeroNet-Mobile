@@ -22,6 +22,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.zeronet.mobile.core.VpnPermissionPath
+import com.zeronet.mobile.core.mayCallPrepare
 import com.zeronet.mobile.data.SettingsStore
 import com.zeronet.mobile.model.AppLanguage
 import com.zeronet.mobile.model.AutoConnect
@@ -52,7 +54,9 @@ class MainActivity : ComponentActivity(), PlatformActions {
     private var localNetworkCallback: ((Boolean) -> Unit)? = null
 
     private val vpnLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val granted = result.resultCode == RESULT_OK || VpnService.prepare(this) == null
+        // The service checks prepare() again before establishing; asking here
+        // a second time would be another state-changing call for no benefit.
+        val granted = result.resultCode == RESULT_OK
         vpnCallback?.invoke(granted)
         vpnCallback = null
     }
@@ -182,6 +186,11 @@ class MainActivity : ComponentActivity(), PlatformActions {
     // ------------------------------------------------------------ PlatformActions
 
     override fun requestVpnPermission(onResult: (Boolean) -> Unit) {
+        // Consent must start from a foreground activity on an explicit action.
+        if (!mayCallPrepare(VpnPermissionPath.ActivityRequest)) {
+            onResult(false)
+            return
+        }
         val intent = runCatching { VpnService.prepare(this) }.getOrNull()
         if (intent == null) {
             onResult(true)

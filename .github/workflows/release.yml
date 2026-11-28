@@ -142,6 +142,6 @@ jobs:
 
             اندروید : فایل `ZeroNet-Android-universal.apk` رو نصب کن . اگه گوشیت جدیده فایل `arm64-v8a` کم حجم تره . اگه مطمئن نیستی `universal` رو بگیر و اگه پرسید اجازه ی نصب از منابع ناشناس رو بده .
 
-            کامپیوتر : [ZeroNet-Desktop](https://github.com/ZeroNetTeam/ZeroNet-Desktop/releases/latest) . برنامه ی خط فرمان برای سرور و روتر : [Zray-Core](https://github.com/ZeroNetTeam/Zray-Core/releases/latest) .
+            کامپیوتر : [ZeroNet-Desktop](https://github.com/zeghostwriter/ZeroNet-Desktop/releases/latest) . برنامه ی خط فرمان برای سرور و روتر : [Zray-Core](https://github.com/zeghostwriter/Zray-Core/releases/latest) .
 
             راهنمای کامل فارسی توی [README](https://github.com/${{ github.repository }}#readme) هست.

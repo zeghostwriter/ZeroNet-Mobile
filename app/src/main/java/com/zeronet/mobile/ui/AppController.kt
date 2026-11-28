@@ -3,7 +3,6 @@ package com.zeronet.mobile.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.VpnService
 import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.runtime.Stable
@@ -14,6 +13,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.zeronet.mobile.R
 import com.zeronet.mobile.client.EngineClient
 import com.zeronet.mobile.client.ServerRepository
+import com.zeronet.mobile.core.VpnPermissionPath
+import com.zeronet.mobile.core.needsVpnConsent
 import com.zeronet.mobile.data.SettingsStore
 import com.zeronet.mobile.model.ConnState
 import com.zeronet.mobile.model.ConnectTarget
@@ -184,7 +185,10 @@ class AppController(
     }
 
     private fun connectNow(target: ConnectTarget) {
-        if (settings.current.mode == ConnectionMode.Vpn && needsVpnPermission()) {
+        // prepare() is a state-changing call, so only the activity uses it and
+        // only on this explicit connect. It returns immediately when already
+        // granted; no passive status probe is needed here.
+        if (needsVpnConsent(settings.current.mode, VpnPermissionPath.ActivityRequest)) {
             platform.requestVpnPermission { granted ->
                 if (granted) engine.connect(target) else messages.show(context.getString(R.string.msg_vpn_permission_denied))
             }
@@ -217,8 +221,6 @@ class AppController(
             connect(target)
         }
     }
-
-    fun needsVpnPermission(): Boolean = runCatching { VpnService.prepare(context) != null }.getOrDefault(false)
 
     // ------------------------------------------------------------ updates
 

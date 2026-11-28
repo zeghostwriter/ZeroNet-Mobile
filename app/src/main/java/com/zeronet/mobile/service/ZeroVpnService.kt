@@ -23,6 +23,8 @@ import com.zeronet.mobile.BuildConfig
 import com.zeronet.mobile.R
 import com.zeronet.mobile.core.ConnectionOwners
 import com.zeronet.mobile.core.SocketProtection
+import com.zeronet.mobile.core.VpnPermissionPath
+import com.zeronet.mobile.core.mayCallPrepare
 import com.zeronet.mobile.model.AppFilterMode
 import com.zeronet.mobile.model.ConnState
 import com.zeronet.mobile.model.Settings
@@ -69,7 +71,9 @@ class ZeroVpnService : VpnService(), TunnelHost {
             ACTION_CONNECT -> Engine.start(this, fromSystem = false)
             // null intent (restart) or SERVICE_INTERFACE (always-on VPN / system)
             else -> {
-                if (prepare(this) != null) {
+                // The service's own gate, not a UI probe: a system-started
+                // connect must still be prepared before it can run.
+                if (mayCallPrepare(VpnPermissionPath.ServiceStart) && prepare(this) != null) {
                     stopSelf(); return START_NOT_STICKY
                 }
                 Engine.start(this, fromSystem = true)
@@ -93,7 +97,9 @@ class ZeroVpnService : VpnService(), TunnelHost {
     // --------------------------------------------------------------- TunnelHost
 
     override fun establish(settings: Settings): ParcelFileDescriptor? {
-        if (prepare(this) != null) return null
+        // Authoritative check: Builder.establish() returns null when consent
+        // was revoked, so keep this gate even though the UI asked earlier.
+        if (mayCallPrepare(VpnPermissionPath.ServiceEstablish) && prepare(this) != null) return null
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(settings.mtu)
@@ -181,7 +187,25 @@ class ZeroVpnService : VpnService(), TunnelHost {
             }
 
             override fun onLost(network: Network) {
-                setUnderlyingNetworks(null)
+                // Wi-Fi dropping does not mean there is no route: mobile data
+                // is often already up. Bind to it now, preferring a validated
+                // one, so the tunnel does not sit on no underlying network
+                // until a separate onAvailable callback arrives.
+                val candidates = runCatching {
+                    connectivity.allNetworks.mapNotNull { candidate ->
+                        if (candidate == network) return@mapNotNull null
+                        val caps = connectivity.getNetworkCapabilities(candidate) ?: return@mapNotNull null
+                        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
+                        candidate to caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    }
+                }.getOrElse {
+                    Log.w(TAG, "underlying network list", it)
+                    emptyList()
+                }
+                val replacement = candidates.firstOrNull { it.second }?.first ?: candidates.firstOrNull()?.first
+                setUnderlyingNetworks(replacement?.let { arrayOf(it) })
+                Engine.onNetworkChanged()
             }
         }
         val request = NetworkRequest.Builder()

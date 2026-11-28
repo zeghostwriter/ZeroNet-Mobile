@@ -5,12 +5,12 @@ An Android VPN client for people in Iran. Tap the orb:
 1. ZeroNet pulls community configs from GitHub feeds.
 2. It tests them on your network.
 3. It connects through the first one that really carries traffic, via
-   [Zray-Core](https://github.com/ZeroNetTeam/Zray-Core) (Rust).
+   [Zray-Core](https://github.com/zeghostwriter/Zray-Core) (Rust).
 4. It keeps looking in the background and balances across the best few.
 
 - Kotlin ↔ Rust boundary: [docs/native-contract.md](docs/native-contract.md).
-- The desktop app is [ZeroNet-Desktop](https://github.com/ZeroNetTeam/ZeroNet-Desktop);
-  the engine and the speed measurements are in [Zray-Core](https://github.com/ZeroNetTeam/Zray-Core).
+- The desktop app is [ZeroNet-Desktop](https://github.com/zeghostwriter/ZeroNet-Desktop);
+  the engine and the speed measurements are in [Zray-Core](https://github.com/zeghostwriter/Zray-Core).
 
 ## Architecture
 

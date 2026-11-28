@@ -7,18 +7,18 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.95"
 license = "GPL-3.0-only"
-repository = "https://github.com/ZeroNetTeam/ZeroNet-Mobile"
+repository = "https://github.com/zeghostwriter/ZeroNet-Mobile"
 
 # The engine. Pinned by Cargo.lock; `cargo update -p zero-core` moves it, and
 # Zray-Core/tools/link-local.sh builds against a local checkout instead.
 [workspace.dependencies]
-zero-config = { git = "https://github.com/ZeroNetTeam/Zray-Core", version = "0.1.0", branch = "main" }
-zero-core = { git = "https://github.com/ZeroNetTeam/Zray-Core", version = "0.1.0", branch = "main" }
-zero-discovery = { git = "https://github.com/ZeroNetTeam/Zray-Core", version = "0.1.0", branch = "main" }
-zero-provision = { git = "https://github.com/ZeroNetTeam/Zray-Core", version = "0.1.0", branch = "main" }
-zero-router = { git = "https://github.com/ZeroNetTeam/Zray-Core", version = "0.1.0", branch = "main" }
-zero-runtime = { git = "https://github.com/ZeroNetTeam/Zray-Core", version = "0.1.0", branch = "main" }
-zero-tun = { git = "https://github.com/ZeroNetTeam/Zray-Core", version = "0.1.0", branch = "main" }
+zero-config = { git = "https://github.com/zeghostwriter/Zray-Core", version = "0.1.0", branch = "main" }
+zero-core = { git = "https://github.com/zeghostwriter/Zray-Core", version = "0.1.0", branch = "main" }
+zero-discovery = { git = "https://github.com/zeghostwriter/Zray-Core", version = "0.1.0", branch = "main" }
+zero-provision = { git = "https://github.com/zeghostwriter/Zray-Core", version = "0.1.0", branch = "main" }
+zero-router = { git = "https://github.com/zeghostwriter/Zray-Core", version = "0.1.0", branch = "main" }
+zero-runtime = { git = "https://github.com/zeghostwriter/Zray-Core", version = "0.1.0", branch = "main" }
+zero-tun = { git = "https://github.com/zeghostwriter/Zray-Core", version = "0.1.0", branch = "main" }
 
 futures = "0.3"
 libc = "0.2"
@@ -73,5 +73,5 @@ opt-level = "s"
 # needs the vendored rustls (ClientHello shaping) and the netstack fix, both of
 # which live in the Zray-Core repository under vendor/.
 [patch.crates-io]
-rustls = { git = "https://github.com/ZeroNetTeam/Zray-Core", branch = "main" }
-netstack-smoltcp = { git = "https://github.com/ZeroNetTeam/Zray-Core", branch = "main" }
+rustls = { git = "https://github.com/zeghostwriter/Zray-Core", branch = "main" }
+netstack-smoltcp = { git = "https://github.com/zeghostwriter/Zray-Core", branch = "main" }

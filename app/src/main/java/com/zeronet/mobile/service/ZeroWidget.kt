@@ -6,13 +6,12 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
 import android.widget.RemoteViews
 import com.zeronet.mobile.BuildConfig
 import com.zeronet.mobile.R
 import com.zeronet.mobile.model.ConnState
 import com.zeronet.mobile.model.ConnectTarget
-import com.zeronet.mobile.model.ConnectionMode
+import com.zeronet.mobile.model.FailReason
 import com.zeronet.mobile.ui.MainActivity
 
 /**
@@ -42,9 +41,9 @@ class ZeroWidget : AppWidgetProvider() {
             return
         }
         val settings = Engine.snapshotSettings()
-        // Rendering already sends the tap to the app when permission is
-        // missing; checked again in case it was revoked since.
-        if (settings.mode == ConnectionMode.Vpn && VpnService.prepare(context) != null) return
+        // A widget cannot show the consent dialog. It starts the service and
+        // the service's own check rejects a missing permission; the failed
+        // state then tells the person to allow VPN in the app.
         Engine.prepare(ConnectTarget.decode(settings.lastTarget), settings)
         runCatching { ZeroVpnService.connect(context) }
     }
@@ -102,7 +101,9 @@ class ZeroWidget : AppWidgetProvider() {
                     button = R.drawable.widget_button_busy
                 }
                 is ConnState.Failed -> {
-                    title = context.getString(R.string.widget_failed)
+                    title = context.getString(
+                        if (state.reason == FailReason.VpnPermission) R.string.action_grant_permission else R.string.widget_failed,
+                    )
                     subtitle = context.getString(R.string.widget_tap_connect)
                     button = R.drawable.widget_button_off
                 }
@@ -116,10 +117,11 @@ class ZeroWidget : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_subtitle, subtitle)
             views.setInt(R.id.widget_button, "setBackgroundResource", button)
             views.setOnClickPendingIntent(R.id.widget_root, openApp(context))
-            // Connecting needs the VPN permission, which only the app can ask
-            // for: without it the button opens the app instead.
-            val needsApp = !state.isActive && Engine.snapshotSettings().mode == ConnectionMode.Vpn &&
-                runCatching { VpnService.prepare(context) != null }.getOrDefault(false)
+            // The service re-checks permission on every connect, so a tap here
+            // never needs a passive prepare() probe in the widget process.
+            // After a consent failure, the button opens the app instead of
+            // retrying: only an activity can ask for permission.
+            val needsApp = state is ConnState.Failed && state.reason == FailReason.VpnPermission
             views.setOnClickPendingIntent(R.id.widget_button, if (needsApp) openApp(context) else toggleIntent(context))
             return views
         }
